@@ -1,181 +1,256 @@
-import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { useSmoothScroll } from './hooks/useSmoothScroll';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion as Motion } from 'framer-motion';
 import { Navigation } from './components/Navigation';
-import { Photography } from './pages/Photography';
+import { PhotographyGallery, PhotographyProject } from './pages/Photography';
 import { About } from './pages/About';
-import { LoadingScreen } from './components/LoadingScreen';
+import photographyProjects, { getImagePath } from './photographyData';
 
-const isDesignPath = () => /^\/+design(?:\/|$)/i.test(window.location.pathname);
+const PROJECT_BY_SLUG = new Map(
+  photographyProjects.map((project) => [project.slug, project])
+);
 
-// Resolve the initial tab from the URL path.
-// Keep hidden Design pages out of direct visits and browser history navigation.
-const resolveTabFromPath = () => {
-  const path = window.location.pathname.replace(/^\/+/g, '');
-  if (!path || isDesignPath()) return 'Photography';
-  const segments = path.split('/');
-  return segments[0].charAt(0).toUpperCase() + segments[0].slice(1);
+const isDesignPath = (pathname) => /^\/+design(?:\/|$)/i.test(pathname);
+
+function prefersReducedMotion() {
+  return (
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+function parseRouteFromLocation() {
+  const { pathname, hash } = window.location;
+
+  if (isDesignPath(pathname)) {
+    return { tab: 'Photography', projectSlug: null, normalizedPath: '/photography' };
+  }
+
+  // Support legacy hash links (#Photography/:slug) and normalize them
+  if (hash && /^#Photography(?:\/|$)/i.test(hash)) {
+    const hashParts = hash.slice(1).split('/').filter(Boolean);
+    const hashSlug = hashParts[1] ? decodeURIComponent(hashParts[1]) : null;
+    if (hashSlug && PROJECT_BY_SLUG.has(hashSlug)) {
+      return {
+        tab: 'Photography',
+        projectSlug: hashSlug,
+        normalizedPath: `/photography/${hashSlug}`,
+      };
+    }
+    return { tab: 'Photography', projectSlug: null, normalizedPath: '/photography' };
+  }
+
+  const segments = pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+  const first = segments[0]?.toLowerCase();
+
+  if (first === 'about') {
+    return { tab: 'About', projectSlug: null, normalizedPath: null };
+  }
+
+  if (first === 'photography' && segments[1]) {
+    const slug = decodeURIComponent(segments[1]);
+    if (PROJECT_BY_SLUG.has(slug)) {
+      return { tab: 'Photography', projectSlug: slug, normalizedPath: null };
+    }
+    return { tab: 'Photography', projectSlug: null, normalizedPath: '/photography' };
+  }
+
+  return { tab: 'Photography', projectSlug: null, normalizedPath: null };
+}
+
+function routeToPath(route) {
+  if (route.tab === 'About') return '/about';
+  if (route.projectSlug) return `/photography/${route.projectSlug}`;
+  return '/photography';
+}
+
+const PAGE_VARIANTS = {
+  initial: {
+    opacity: 0,
+    y: 10,
+  },
+  animate: {
+    opacity: 1,
+    y: 0,
+    transition: {
+      duration: 0.36,
+      ease: [0.22, 1, 0.36, 1],
+    },
+  },
+  exit: {
+    opacity: 0,
+    y: -6,
+    transition: {
+      duration: 0.18,
+      ease: [0.4, 0, 1, 1],
+    },
+  },
 };
 
 function App() {
-  const [activeTab, setActiveTab] = useState(resolveTabFromPath);
-  const [isLoading, setIsLoading] = useState(true);
-  const cursorRef = useRef(null);
+  const [route, setRoute] = useState(() => {
+    const parsed = parseRouteFromLocation();
+    return { tab: parsed.tab, projectSlug: parsed.projectSlug };
+  });
 
-  // Track which pages have been visited so we can lazy-mount them.
-  // Once mounted, they stay in the DOM (keep-alive) to avoid expensive re-mounts.
-  const [visitedTabs, setVisitedTabs] = useState(() => new Set([resolveTabFromPath()]));
-  
-  useSmoothScroll(false);
+  const routeRef = useRef(route);
+  const galleryScrollYRef = useRef(0);
+  const pendingScrollRef = useRef(null);
+  const selectedShowcaseMapRef = useRef(new Map());
 
   useEffect(() => {
-    if ('scrollRestoration' in history) {
-      history.scrollRestoration = 'manual';
+    routeRef.current = route;
+  }, [route]);
+
+  // Disable browser automatic scroll restoration so transitions control scroll timing
+  useEffect(() => {
+    if ('scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
     }
   }, []);
 
+  // Normalize legacy hash URLs or hidden /design paths on initial mount
   useEffect(() => {
-    const moveCursor = (e) => {
-      if (cursorRef.current) {
-        cursorRef.current.style.transform = `translate3d(calc(${e.clientX}px - 50%), calc(${e.clientY}px - 50%), 0)`;
-      }
-    };
-    
-    const handleMouseEnter = () => {
-      if (cursorRef.current) cursorRef.current.style.opacity = '1';
-    };
-    const handleMouseLeave = () => {
-      if (cursorRef.current) cursorRef.current.style.opacity = '0';
-    };
-    
-    const handleMouseOver = (e) => {
-      if (!cursorRef.current) return;
-      if (e.target.closest('a') || e.target.classList.contains('nav-link')) {
-        cursorRef.current.classList.add('cursor-link');
-      } else if (e.target.tagName.toLowerCase() === 'img' && !e.target.closest('.fullscreen-overlay')) {
-        cursorRef.current.classList.add('cursor-image');
-      }
-    };
-    
-    const handleMouseOut = (e) => {
-      if (!cursorRef.current) return;
-      if (e.target.closest('a') || e.target.classList.contains('nav-link')) {
-        cursorRef.current.classList.remove('cursor-link');
-      } else if (e.target.tagName.toLowerCase() === 'img' && !e.target.closest('.fullscreen-overlay')) {
-        cursorRef.current.classList.remove('cursor-image');
-      }
-    };
-
-    window.addEventListener('mousemove', moveCursor);
-    document.documentElement.addEventListener('mouseenter', handleMouseEnter);
-    document.documentElement.addEventListener('mouseleave', handleMouseLeave);
-    document.addEventListener('mouseover', handleMouseOver);
-    document.addEventListener('mouseout', handleMouseOut);
-    
-    return () => {
-      window.removeEventListener('mousemove', moveCursor);
-      document.documentElement.removeEventListener('mouseenter', handleMouseEnter);
-      document.documentElement.removeEventListener('mouseleave', handleMouseLeave);
-      document.removeEventListener('mouseover', handleMouseOver);
-      document.removeEventListener('mouseout', handleMouseOut);
-    };
+    const parsed = parseRouteFromLocation();
+    if (parsed.normalizedPath) {
+      window.history.replaceState(null, '', parsed.normalizedPath);
+    }
   }, []);
 
-  // Sync state to URL path and listen for browser back/forward navigation
+  // Handle browser back / forward navigation
   useEffect(() => {
     const handlePopState = () => {
-      if (isDesignPath()) {
-        window.history.replaceState(null, '', '/photography');
+      const parsed = parseRouteFromLocation();
+      const prev = routeRef.current;
+      const next = { tab: parsed.tab, projectSlug: parsed.projectSlug };
+
+      if (parsed.normalizedPath) {
+        window.history.replaceState(null, '', parsed.normalizedPath);
       }
-      setActiveTab(resolveTabFromPath());
+
+      if (prev.projectSlug && next.tab === 'Photography' && !next.projectSlug) {
+        pendingScrollRef.current = galleryScrollYRef.current;
+      } else {
+        pendingScrollRef.current = 0;
+      }
+
+      setRoute(next);
     };
 
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // Update path when tab changes
+  const activeProject = useMemo(
+    () => (route.projectSlug ? PROJECT_BY_SLUG.get(route.projectSlug) ?? null : null),
+    [route.projectSlug]
+  );
+
+  // Keep document title synchronized with current route
   useEffect(() => {
-    if (activeTab) {
-      const newPath = `/${activeTab.toLowerCase()}`;
-      if (window.location.pathname !== newPath) {
-        if (isDesignPath()) {
-          window.history.replaceState(null, '', newPath);
-        } else {
-          window.history.pushState(null, '', newPath);
-        }
-      }
+    if (activeProject) {
+      document.title = `Alex Puliatti — ${activeProject.title}`;
+    } else if (route.tab === 'About') {
+      document.title = 'Alex Puliatti — About';
+    } else {
+      document.title = 'Alex Puliatti';
     }
-  }, [activeTab]);
+  }, [activeProject, route.tab]);
 
-  // Scroll to top when switching tabs
-  useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' });
-    if (window.lenis) {
-      window.lenis.scrollTo(0, { immediate: true });
+  const handleExitComplete = useCallback(() => {
+    if (pendingScrollRef.current !== null) {
+      const targetY = pendingScrollRef.current;
+      pendingScrollRef.current = null;
+      window.scrollTo({ top: targetY, left: 0, behavior: 'instant' });
     }
-  }, [activeTab]);
+  }, []);
 
-  // Mark newly-visited tabs so they get lazy-mounted
-  useEffect(() => {
-    setVisitedTabs((prev) => {
-      if (prev.has(activeTab)) return prev;
-      const next = new Set(prev);
-      next.add(activeTab);
-      return next;
-    });
-  }, [activeTab]);
+  const navigateToTab = useCallback((tab) => {
+    const current = routeRef.current;
+    const isSameRootView =
+      (tab === 'Photography' && current.tab === 'Photography' && !current.projectSlug) ||
+      (tab === 'About' && current.tab === 'About');
 
-  const isPhotography = activeTab === 'Photography';
-  const isAbout = activeTab === 'About';
+    if (isSameRootView) {
+      window.scrollTo({
+        top: 0,
+        left: 0,
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      });
+      return;
+    }
+
+    const next = { tab, projectSlug: null };
+    const nextPath = routeToPath(next);
+    pendingScrollRef.current = 0;
+
+    if (window.location.pathname !== nextPath || window.location.hash) {
+      window.history.pushState(null, '', nextPath);
+    }
+    setRoute(next);
+  }, []);
+
+  const openProject = useCallback((project, showcaseSrc) => {
+    galleryScrollYRef.current = window.scrollY;
+    selectedShowcaseMapRef.current.set(project.slug, showcaseSrc);
+    pendingScrollRef.current = 0;
+
+    window.history.pushState({ fromGallery: true }, '', `/photography/${project.slug}`);
+    setRoute({ tab: 'Photography', projectSlug: project.slug });
+  }, []);
+
+  const closeProject = useCallback(() => {
+    pendingScrollRef.current = galleryScrollYRef.current;
+
+    if (window.history.state?.fromGallery) {
+      window.history.back();
+    } else {
+      window.history.pushState(null, '', '/photography');
+      setRoute({ tab: 'Photography', projectSlug: null });
+    }
+  }, []);
+
+  const viewKey = activeProject ? `project-${activeProject.slug}` : route.tab.toLowerCase();
+
+  const activeShowcaseSrc = activeProject
+    ? selectedShowcaseMapRef.current.get(activeProject.slug) ??
+      getImagePath(activeProject.slug, activeProject.showcaseImages[0])
+    : null;
 
   return (
-    <>
-      <AnimatePresence>
-        {isLoading && (
-          <LoadingScreen key="loading" onComplete={() => setIsLoading(false)} />
-        )}
-      </AnimatePresence>
+    <MotionConfig reducedMotion="user">
+      <div className="portfolio-shell">
+        <Navigation
+          activeTab={route.tab}
+          onNavigate={navigateToTab}
+          onLogoClick={() => navigateToTab('Photography')}
+        />
 
-      <div 
-        className="portfolio-container" 
-        style={{ 
-          opacity: isLoading ? 0 : 1, 
-          pointerEvents: isLoading ? 'none' : 'auto',
-          transition: 'opacity 0.8s ease'
-        }}
-      >
-        <div className="glass-cursor" ref={cursorRef} style={{ opacity: 1 }} />
-        <Navigation activeTab={activeTab} setActiveTab={setActiveTab} />
-
-        {/* ── Keep-alive page slots ──
-             Pages are lazy-mounted on first visit and then stay in the DOM.
-             Inactive pages are hidden via CSS (opacity + pointer-events + position).
-             This completely eliminates the expensive unmount/remount cycle for
-             heavy pages like Photography (22+ IntersectionObservers, canvas ops, etc).
-        */}
-
-        {visitedTabs.has('Photography') && (
-          <div
-            className={`page-slot ${isPhotography ? 'page-slot--active' : 'page-slot--hidden'}`}
-            style={{ width: '100%' }}
-          >
-            <div className="page-spacer" />
-            <Photography />
-          </div>
-        )}
-
-        {visitedTabs.has('About') && (
-          <div
-            className={`page-slot ${isAbout ? 'page-slot--active' : 'page-slot--hidden'}`}
-            style={{ width: '100%' }}
-          >
-            <div className="page-spacer" />
-            <About />
-          </div>
-        )}
+        <div className="page-stage">
+          <AnimatePresence mode="wait" onExitComplete={handleExitComplete}>
+            <Motion.div
+              key={viewKey}
+              className="page-transition-shell"
+              variants={PAGE_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+            >
+              {activeProject ? (
+                <PhotographyProject
+                  project={activeProject}
+                  showcaseSrc={activeShowcaseSrc}
+                  onClose={closeProject}
+                />
+              ) : route.tab === 'About' ? (
+                <About />
+              ) : (
+                <PhotographyGallery onSelectProject={openProject} />
+              )}
+            </Motion.div>
+          </AnimatePresence>
+        </div>
       </div>
-    </>
+    </MotionConfig>
   );
 }
 
